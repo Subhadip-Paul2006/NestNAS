@@ -1,0 +1,31 @@
+name: Verify NestNAS PR 119 Windows fixture
+on:
+  push:
+    branches: [test/windows-duplicate-fixture-119]
+permissions:
+  contents: read
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Run Windows duplicate fixture twenty times
+        env:
+          CGO_ENABLED: '0'
+        run: |
+          go version
+          go test ./internal/server -count=20 -v -run '^TestHashDuplicateRejectsReplacedFile$'
+      - name: Run Windows server test suite and vet
+        env:
+          CGO_ENABLED: '0'
+        run: |
+          go test ./internal/server
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          go vet ./internal/server
