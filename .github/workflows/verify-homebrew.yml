@@ -1,0 +1,80 @@
+name: Verify NestNAS Homebrew formula
+on:
+  push:
+    branches: [test/homebrew-v015]
+permissions:
+  contents: read
+jobs:
+  homebrew:
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: bash
+    env:
+      HOMEBREW_NO_AUTO_UPDATE: "1"
+      HOMEBREW_NO_INSTALL_CLEANUP: "1"
+      HOMEBREW_NO_ANALYTICS: "1"
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Set up the hosted runner's Homebrew
+        run: |
+          set -euo pipefail
+          if ! command -v brew >/dev/null 2>&1; then
+            test -x /home/linuxbrew/.linuxbrew/bin/brew
+            echo '/home/linuxbrew/.linuxbrew/bin' >> "$GITHUB_PATH"
+          fi
+      - name: Verify the four formula digests against the official release manifest
+        run: |
+          set -euo pipefail
+          manifest="$(mktemp)"
+          curl -fsSL --retry 2 -o "$manifest" \
+            https://github.com/Saransh-Jainbu/NestNAS/releases/download/v0.15.0/SHA256SUMS
+          python3 - "$manifest" <<'PYTHON'
+          import re
+          import sys
+          from pathlib import Path
+
+          formula = Path("Formula/nestnas.rb").read_text()
+          manifest = dict(
+              (name.lstrip("*"), digest)
+              for digest, name in (line.split(maxsplit=1) for line in Path(sys.argv[1]).read_text().splitlines() if line.strip())
+          )
+          names = {
+              "nestnas-linux-amd64", "nestnas-linux-arm64",
+              "nestnas-macos-amd64", "nestnas-macos-arm64",
+          }
+          actual = dict(re.findall(r'/v0\.15\.0/(nestnas-[a-z]+-[a-z0-9]+)"\n\s+sha256 "([a-f0-9]{64})"', formula))
+          assert actual == {name: manifest[name] for name in names}
+          print("All four formula digests match the official SHA256SUMS")
+          PYTHON
+      - name: Prepare isolated test tap
+        run: |
+          set -euo pipefail
+          brew --version
+          uname -sm
+          git rev-parse HEAD
+          tap_dir="$(mktemp -d)"
+          git init -q "$tap_dir"
+          mkdir -p "$tap_dir/Formula"
+          cp Formula/nestnas.rb "$tap_dir/Formula/nestnas.rb"
+          git -C "$tap_dir" add Formula/nestnas.rb
+          git -C "$tap_dir" -c user.name="NestNAS formula validation" -c user.email="validation@example.invalid" commit -qm "Review formula"
+          brew tap nestnas-review/validation "$tap_dir"
+      - name: Install formula without starting a service
+        run: |
+          set -euo pipefail
+          brew install nestnas-review/validation/nestnas
+          "$(brew --prefix nestnas-review/validation/nestnas)/bin/nestnas" version
+      - name: Audit formula
+        if: ${{ !cancelled() }}
+        run: brew audit --strict --new nestnas-review/validation/nestnas
+      - name: Test installed formula
+        if: ${{ !cancelled() }}
+        run: brew test nestnas-review/validation/nestnas
